@@ -22,11 +22,11 @@ func TestShutdownAllowsCurrentJobToFinishAndAckWithinGrace(t *testing.T) {
 	release := make(chan struct{})
 	delivery := mustDelivery(t, jobFunc(func(
 		context.Context,
-		EmotionRequest,
-	) (EmotionLog, error) {
+		emotionprocessing.EmotionRequest,
+	) (emotionprocessing.EmotionLog, error) {
 		close(started)
 		<-release
-		return EmotionLog{}, nil
+		return emotionprocessing.EmotionLog{}, nil
 	}), source)
 
 	runResult := make(chan error, 1)
@@ -75,12 +75,12 @@ func TestShutdownTimeoutCancelsJobWithoutSettlement(t *testing.T) {
 	jobExited := make(chan struct{})
 	delivery := mustDelivery(t, jobFunc(func(
 		ctx context.Context,
-		_ EmotionRequest,
-	) (EmotionLog, error) {
+		_ emotionprocessing.EmotionRequest,
+	) (emotionprocessing.EmotionLog, error) {
 		close(started)
 		<-ctx.Done()
 		close(jobExited)
-		return EmotionLog{}, &emotionprocessing.JobError{
+		return emotionprocessing.EmotionLog{}, &emotionprocessing.JobError{
 			Category: emotionprocessing.ErrorCategoryCancellation,
 			Err:      ctx.Err(),
 		}

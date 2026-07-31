@@ -62,17 +62,17 @@ func TestRabbitMQContract(t *testing.T) {
 		release := make(chan struct{})
 		job := jobFunc(func(
 			context.Context,
-			EmotionRequest,
-		) (EmotionLog, error) {
+			emotionprocessing.EmotionRequest,
+		) (emotionprocessing.EmotionLog, error) {
 			close(started)
 			<-release
 			cancel()
-			return EmotionLog{}, nil
+			return emotionprocessing.EmotionLog{}, nil
 		})
 		delivery := newContractDelivery(t, connectionString, job)
 		defer func() {
-			if err := delivery.Close(); err != nil {
-				t.Errorf("Close() error: %v", err)
+			if err := shutdownContractDelivery(delivery); err != nil {
+				t.Errorf("Shutdown() error: %v", err)
 			}
 		}()
 
@@ -94,8 +94,8 @@ func TestRabbitMQContract(t *testing.T) {
 		if err := waitResult(t, result); !errors.Is(err, context.Canceled) {
 			t.Fatalf("Run() error = %v, want context.Canceled", err)
 		}
-		if err := delivery.Close(); err != nil {
-			t.Fatalf("Close() error: %v", err)
+		if err := shutdownContractDelivery(delivery); err != nil {
+			t.Fatalf("Shutdown() error: %v", err)
 		}
 
 		assertQueueEmpty(t, publisher)
@@ -110,11 +110,11 @@ func TestRabbitMQContract(t *testing.T) {
 		var jobCalls atomic.Int32
 		job := jobFunc(func(
 			context.Context,
-			EmotionRequest,
-		) (EmotionLog, error) {
+			emotionprocessing.EmotionRequest,
+		) (emotionprocessing.EmotionLog, error) {
 			jobCalls.Add(1)
 			cancel()
-			return EmotionLog{}, nil
+			return emotionprocessing.EmotionLog{}, nil
 		})
 		delivery := newContractDelivery(t, connectionString, job)
 		result := runContractDelivery(delivery, ctx)
@@ -129,8 +129,8 @@ func TestRabbitMQContract(t *testing.T) {
 		if err := waitResult(t, result); !errors.Is(err, context.Canceled) {
 			t.Fatalf("Run() error = %v, want context.Canceled", err)
 		}
-		if err := delivery.Close(); err != nil {
-			t.Fatalf("Close() error: %v", err)
+		if err := shutdownContractDelivery(delivery); err != nil {
+			t.Fatalf("Shutdown() error: %v", err)
 		}
 		if calls := jobCalls.Load(); calls != 1 {
 			t.Fatalf("job calls = %d, want only the sentinel call", calls)
@@ -146,11 +146,11 @@ func TestRabbitMQContract(t *testing.T) {
 		started := make(chan struct{})
 		job := jobFunc(func(
 			ctx context.Context,
-			_ EmotionRequest,
-		) (EmotionLog, error) {
+			_ emotionprocessing.EmotionRequest,
+		) (emotionprocessing.EmotionLog, error) {
 			close(started)
 			<-ctx.Done()
-			return EmotionLog{}, &emotionprocessing.JobError{
+			return emotionprocessing.EmotionLog{}, &emotionprocessing.JobError{
 				Category: emotionprocessing.ErrorCategoryCancellation,
 				Err:      ctx.Err(),
 			}
@@ -174,8 +174,8 @@ func TestRabbitMQContract(t *testing.T) {
 			t.Fatal("in-flight message was redelivered before Close")
 		}
 
-		if err := delivery.Close(); err != nil {
-			t.Fatalf("Close() error: %v", err)
+		if err := shutdownContractDelivery(delivery); err != nil {
+			t.Fatalf("Shutdown() error: %v", err)
 		}
 
 		redelivered := getContractMessage(t, publisher)
@@ -186,6 +186,12 @@ func TestRabbitMQContract(t *testing.T) {
 			t.Fatal("message was not marked as redelivered")
 		}
 	})
+}
+
+func shutdownContractDelivery(delivery *Delivery) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return delivery.Shutdown(ctx)
 }
 
 func newContractDelivery(

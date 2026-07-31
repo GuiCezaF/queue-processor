@@ -10,11 +10,11 @@ import (
 	"github.com/GuiCezaF/queue-processor/internal/emotionprocessing"
 )
 
-type EmotionRequest = emotionprocessing.EmotionRequest
-type EmotionLog = emotionprocessing.EmotionLog
-
 type Job interface {
-	Process(context.Context, EmotionRequest) (EmotionLog, error)
+	Process(
+		context.Context,
+		emotionprocessing.EmotionRequest,
+	) (emotionprocessing.EmotionLog, error)
 }
 
 type Delivery struct {
@@ -217,11 +217,6 @@ func (d *Delivery) Shutdown(ctx context.Context) error {
 	return d.shutdownErr
 }
 
-// Close preserves the previous module interface for opt-in contract tests.
-func (d *Delivery) Close() error {
-	return d.Shutdown(context.Background())
-}
-
 func (d *Delivery) process(ctx context.Context, delivery message) error {
 	var payload requestPayload
 	if err := json.Unmarshal(delivery.body, &payload); err != nil {
@@ -231,7 +226,7 @@ func (d *Delivery) process(ctx context.Context, delivery message) error {
 		)
 	}
 
-	_, err := d.job.Process(ctx, EmotionRequest{
+	_, err := d.job.Process(ctx, emotionprocessing.EmotionRequest{
 		UserID:      payload.UserID,
 		ImageBase64: payload.Image,
 	})

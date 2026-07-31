@@ -11,12 +11,12 @@ import (
 	"github.com/GuiCezaF/queue-processor/internal/emotionprocessing"
 )
 
-type jobFunc func(context.Context, EmotionRequest) (EmotionLog, error)
+type jobFunc func(context.Context, emotionprocessing.EmotionRequest) (emotionprocessing.EmotionLog, error)
 
 func (f jobFunc) Process(
 	ctx context.Context,
-	request EmotionRequest,
-) (EmotionLog, error) {
+	request emotionprocessing.EmotionRequest,
+) (emotionprocessing.EmotionLog, error) {
 	return f(ctx, request)
 }
 
@@ -95,15 +95,15 @@ func TestRunConvertsRequestAndAcknowledgesOnlyAfterJobSuccess(t *testing.T) {
 		acknowledger: acknowledger,
 	}}
 
-	var received EmotionRequest
+	var received emotionprocessing.EmotionRequest
 	delivery := mustDelivery(t, jobFunc(func(
 		_ context.Context,
-		request EmotionRequest,
-	) (EmotionLog, error) {
+		request emotionprocessing.EmotionRequest,
+	) (emotionprocessing.EmotionLog, error) {
 		received = request
 		assertSettlements(t, acknowledger)
 		cancel()
-		return EmotionLog{}, nil
+		return emotionprocessing.EmotionLog{}, nil
 	}), source)
 
 	err := delivery.Run(ctx)
@@ -111,7 +111,7 @@ func TestRunConvertsRequestAndAcknowledgesOnlyAfterJobSuccess(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Run() error = %v, want context.Canceled", err)
 	}
-	want := EmotionRequest{UserID: "00042", ImageBase64: "exact-image"}
+	want := emotionprocessing.EmotionRequest{UserID: "00042", ImageBase64: "exact-image"}
 	if received != want {
 		t.Fatalf("job request = %#v, want %#v", received, want)
 	}
@@ -138,17 +138,17 @@ func TestRunRejectsCategorizedJobFailuresAndContinues(t *testing.T) {
 			cause := errors.New("job failed")
 			delivery := mustDelivery(t, jobFunc(func(
 				_ context.Context,
-				_ EmotionRequest,
-			) (EmotionLog, error) {
+				_ emotionprocessing.EmotionRequest,
+			) (emotionprocessing.EmotionLog, error) {
 				calls++
 				if calls == 1 {
-					return EmotionLog{}, &emotionprocessing.JobError{
+					return emotionprocessing.EmotionLog{}, &emotionprocessing.JobError{
 						Category: category,
 						Err:      cause,
 					}
 				}
 				cancel()
-				return EmotionLog{}, nil
+				return emotionprocessing.EmotionLog{}, nil
 			}), source)
 
 			err := delivery.Run(ctx)
@@ -179,10 +179,10 @@ func TestRunRejectsMalformedJSONWithoutCallingJob(t *testing.T) {
 	calls := 0
 	delivery := mustDelivery(t, jobFunc(func(
 		context.Context,
-		EmotionRequest,
-	) (EmotionLog, error) {
+		emotionprocessing.EmotionRequest,
+	) (emotionprocessing.EmotionLog, error) {
 		calls++
-		return EmotionLog{}, nil
+		return emotionprocessing.EmotionLog{}, nil
 	}), source)
 
 	err := delivery.Run(context.Background())
@@ -231,9 +231,9 @@ func TestRunReturnsNackFailureAndOriginalFailure(t *testing.T) {
 			body: `{"image":"image","user_id":"1"}`,
 			job: jobFunc(func(
 				context.Context,
-				EmotionRequest,
-			) (EmotionLog, error) {
-				return EmotionLog{}, &emotionprocessing.JobError{
+				emotionprocessing.EmotionRequest,
+			) (emotionprocessing.EmotionLog, error) {
+				return emotionprocessing.EmotionLog{}, &emotionprocessing.JobError{
 					Category: emotionprocessing.ErrorCategoryPersistence,
 					Err:      errOriginalJob,
 				}
@@ -278,10 +278,10 @@ func TestRunCancellationBeforeReceiveDoesNotStartJobOrSettle(t *testing.T) {
 	calls := 0
 	delivery := mustDelivery(t, jobFunc(func(
 		context.Context,
-		EmotionRequest,
-	) (EmotionLog, error) {
+		emotionprocessing.EmotionRequest,
+	) (emotionprocessing.EmotionLog, error) {
 		calls++
-		return EmotionLog{}, nil
+		return emotionprocessing.EmotionLog{}, nil
 	}), source)
 
 	err := delivery.Run(ctx)
@@ -307,12 +307,12 @@ func TestRunCancellationDuringJobLeavesCurrentAndLaterMessagesUnsettled(t *testi
 	calls := 0
 	delivery := mustDelivery(t, jobFunc(func(
 		ctx context.Context,
-		_ EmotionRequest,
-	) (EmotionLog, error) {
+		_ emotionprocessing.EmotionRequest,
+	) (emotionprocessing.EmotionLog, error) {
 		calls++
 		close(started)
 		<-ctx.Done()
-		return EmotionLog{}, &emotionprocessing.JobError{
+		return emotionprocessing.EmotionLog{}, &emotionprocessing.JobError{
 			Category: emotionprocessing.ErrorCategoryCancellation,
 			Err:      fmt.Errorf("job interrupted: %w", ctx.Err()),
 		}
@@ -367,9 +367,9 @@ func TestRunUnknownErrorsAreTerminalAndUnsettled(t *testing.T) {
 			)
 			delivery := mustDelivery(t, jobFunc(func(
 				context.Context,
-				EmotionRequest,
-			) (EmotionLog, error) {
-				return EmotionLog{}, tt.err
+				emotionprocessing.EmotionRequest,
+			) (emotionprocessing.EmotionLog, error) {
+				return emotionprocessing.EmotionLog{}, tt.err
 			}), source)
 
 			err := delivery.Run(context.Background())
@@ -395,15 +395,18 @@ func TestRunPreservesUnexpectedSourceCause(t *testing.T) {
 	}
 }
 
-func TestCloseIsIdempotent(t *testing.T) {
+func TestShutdownIsIdempotent(t *testing.T) {
 	cause := errors.New("close failed")
 	source := newMemorySource(0)
 	source.closeErr = cause
 	delivery := mustDelivery(t, successfulJob, source)
 
 	for i := 0; i < 2; i++ {
-		if err := delivery.Close(); !errors.Is(err, cause) {
-			t.Fatalf("Close() #%d error = %v, want cause", i+1, err)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		err := delivery.Shutdown(ctx)
+		cancel()
+		if !errors.Is(err, cause) {
+			t.Fatalf("Shutdown() #%d error = %v, want cause", i+1, err)
 		}
 	}
 
@@ -418,9 +421,9 @@ var (
 	errOriginalJob = errors.New("original job failure")
 	successfulJob  = jobFunc(func(
 		context.Context,
-		EmotionRequest,
-	) (EmotionLog, error) {
-		return EmotionLog{}, nil
+		emotionprocessing.EmotionRequest,
+	) (emotionprocessing.EmotionLog, error) {
+		return emotionprocessing.EmotionLog{}, nil
 	})
 )
 
