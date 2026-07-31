@@ -1,9 +1,15 @@
 package emotionprocessing_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"math"
 	"testing"
 	"time"
 
@@ -12,50 +18,31 @@ import (
 
 const validPNGBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 
-type deterministicClassifier struct {
-	results map[string]emotionprocessing.Classification
-	err     error
-}
+type classifierFunc func(
+	context.Context,
+	string,
+) (emotionprocessing.Classification, error)
 
-func (c deterministicClassifier) Classify(
-	_ context.Context,
+func (f classifierFunc) Classify(
+	ctx context.Context,
 	imageBase64 string,
 ) (emotionprocessing.Classification, error) {
-	if c.err != nil {
-		return emotionprocessing.Classification{}, c.err
-	}
-
-	result, ok := c.results[imageBase64]
-	if !ok {
-		return emotionprocessing.Classification{}, fmt.Errorf("unexpected image")
-	}
-
-	return result, nil
+	return f(ctx, imageBase64)
 }
 
-type fixedClock struct {
-	now time.Time
+type clockFunc func() time.Time
+
+func (f clockFunc) Now() time.Time {
+	return f()
 }
 
-func (c fixedClock) Now() time.Time {
-	return c.now
-}
+type storeFunc func(context.Context, emotionprocessing.EmotionLog) error
 
-type memoryEmotionLogStore struct {
-	logs []emotionprocessing.EmotionLog
-	err  error
-}
-
-func (s *memoryEmotionLogStore) Save(
-	_ context.Context,
+func (f storeFunc) Save(
+	ctx context.Context,
 	log emotionprocessing.EmotionLog,
 ) error {
-	if s.err != nil {
-		return s.err
-	}
-
-	s.logs = append(s.logs, log)
-	return nil
+	return f(ctx, log)
 }
 
 func TestJobProcessPersistsValidEmotionRequest(t *testing.T) {
@@ -69,169 +56,559 @@ func TestJobProcessPersistsValidEmotionRequest(t *testing.T) {
 		0,
 		time.FixedZone("America/Sao_Paulo", -3*60*60),
 	)
+	classification := emotionprocessing.Classification{
+		Emotion:    emotionprocessing.EmotionHappy,
+		Confidence: 0.91,
+	}
 
 	tests := []struct {
-		name           string
-		request        emotionprocessing.EmotionRequest
-		expectedUserID int64
-		classification emotionprocessing.Classification
+		name   string
+		userID string
+		image  string
+		wantID int64
 	}{
 		{
-			name: "raw Base64",
+			name:   "zero with raw PNG Base64",
+			userID: "0",
+			image:  validPNGBase64,
+			wantID: 0,
+		},
+		{
+			name:   "MaxInt64 with JPEG data URL",
+			userID: fmt.Sprint(int64(math.MaxInt64)),
+			image:  "data:image/jpeg;base64," + validJPEGBase64(t),
+			wantID: math.MaxInt64,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls []string
+			var persisted []emotionprocessing.EmotionLog
+			var receivedImage string
+			job := emotionprocessing.NewJob(
+				classifierFunc(func(
+					_ context.Context,
+					imageBase64 string,
+				) (emotionprocessing.Classification, error) {
+					calls = append(calls, "classifier")
+					receivedImage = imageBase64
+					return classification, nil
+				}),
+				clockFunc(func() time.Time {
+					calls = append(calls, "clock")
+					return capturedAt
+				}),
+				storeFunc(func(
+					_ context.Context,
+					log emotionprocessing.EmotionLog,
+				) error {
+					calls = append(calls, "storage")
+					persisted = append(persisted, log)
+					return nil
+				}),
+			)
+
+			got, err := job.Process(
+				context.Background(),
+				emotionprocessing.EmotionRequest{
+					UserID:      tt.userID,
+					ImageBase64: tt.image,
+				},
+			)
+			if err != nil {
+				t.Fatalf("Process() error = %v", err)
+			}
+
+			want := emotionprocessing.EmotionLog{
+				UserID:     tt.wantID,
+				Emotion:    classification.Emotion,
+				Confidence: classification.Confidence,
+				CapturedAt: capturedAt.UTC(),
+			}
+			if got != want {
+				t.Fatalf("Process() = %#v, want %#v", got, want)
+			}
+			if len(persisted) != 1 || persisted[0] != want {
+				t.Fatalf("persisted logs = %#v, want [%#v]", persisted, want)
+			}
+			if receivedImage != tt.image {
+				t.Fatalf("classifier image = %q, want original payload", receivedImage)
+			}
+			assertCalls(t, calls, "classifier", "clock", "storage")
+		})
+	}
+}
+
+func TestJobProcessRejectsInvalidRequestWithoutCallingAdapters(t *testing.T) {
+	tests := []struct {
+		name    string
+		request emotionprocessing.EmotionRequest
+	}{
+		{
+			name: "empty user ID",
 			request: emotionprocessing.EmotionRequest{
-				UserID:      "123",
 				ImageBase64: validPNGBase64,
-			},
-			expectedUserID: 123,
-			classification: emotionprocessing.Classification{
-				Emotion:    emotionprocessing.EmotionHappy,
-				Confidence: 0.91,
 			},
 		},
 		{
-			name: "data URL",
+			name: "non-numeric user ID",
 			request: emotionprocessing.EmotionRequest{
-				UserID:      "456",
-				ImageBase64: "data:image/png;base64," + validPNGBase64,
+				UserID:      "not-a-number",
+				ImageBase64: validPNGBase64,
 			},
-			expectedUserID: 456,
-			classification: emotionprocessing.Classification{
-				Emotion:    emotionprocessing.EmotionNeutral,
-				Confidence: 0.82,
+		},
+		{
+			name: "negative user ID",
+			request: emotionprocessing.EmotionRequest{
+				UserID:      "-1",
+				ImageBase64: validPNGBase64,
+			},
+		},
+		{
+			name: "user ID greater than MaxInt64",
+			request: emotionprocessing.EmotionRequest{
+				UserID:      "9223372036854775808",
+				ImageBase64: validPNGBase64,
+			},
+		},
+		{
+			name: "malformed Base64",
+			request: emotionprocessing.EmotionRequest{
+				UserID:      "1",
+				ImageBase64: "%%%",
+			},
+		},
+		{
+			name: "Base64 bytes are not an image",
+			request: emotionprocessing.EmotionRequest{
+				UserID:      "1",
+				ImageBase64: base64.StdEncoding.EncodeToString([]byte("not an image")),
+			},
+		},
+		{
+			name: "unsupported GIF image",
+			request: emotionprocessing.EmotionRequest{
+				UserID:      "1",
+				ImageBase64: "R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=",
+			},
+		},
+		{
+			name: "data URL without Base64 marker",
+			request: emotionprocessing.EmotionRequest{
+				UserID:      "1",
+				ImageBase64: "data:image/png," + validPNGBase64,
 			},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := &memoryEmotionLogStore{}
-			job := emotionprocessing.NewJob(
-				deterministicClassifier{
-					results: map[string]emotionprocessing.Classification{
-						tt.request.ImageBase64: tt.classification,
-					},
-				},
-				fixedClock{now: capturedAt},
-				store,
-			)
+			var calls []string
+			job := recordingJob(&calls, emotionprocessing.Classification{}, nil, nil)
 
 			got, err := job.Process(context.Background(), tt.request)
-			if err != nil {
-				t.Fatalf("Process() error = %v", err)
-			}
 
-			expected := emotionprocessing.EmotionLog{
-				UserID:     tt.expectedUserID,
-				Emotion:    tt.classification.Emotion,
-				Confidence: tt.classification.Confidence,
-				CapturedAt: capturedAt.UTC(),
-			}
-
-			if got != expected {
-				t.Fatalf("Process() = %#v, want %#v", got, expected)
-			}
-
-			if len(store.logs) != 1 {
-				t.Fatalf("persisted logs = %d, want 1", len(store.logs))
-			}
-
-			if store.logs[0] != expected {
-				t.Fatalf("persisted log = %#v, want %#v", store.logs[0], expected)
-			}
+			assertFailure(t, got, err, emotionprocessing.ErrorCategoryValidation, nil)
+			assertCalls(t, calls)
 		})
 	}
 }
 
-func TestJobProcessCategorizesErrors(t *testing.T) {
+func TestJobProcessStopsAfterAdapterFailure(t *testing.T) {
+	request := validRequest()
 	classification := emotionprocessing.Classification{
 		Emotion:    emotionprocessing.EmotionSad,
 		Confidence: 0.73,
 	}
 
-	t.Run("validation", func(t *testing.T) {
-		job := emotionprocessing.NewJob(
-			deterministicClassifier{},
-			fixedClock{},
-			&memoryEmotionLogStore{},
-		)
-
-		_, err := job.Process(
-			context.Background(),
-			emotionprocessing.EmotionRequest{UserID: "not-a-number"},
-		)
-
-		assertErrorCategory(
-			t,
-			err,
-			emotionprocessing.ErrorCategoryValidation,
-		)
-	})
-
 	t.Run("classification", func(t *testing.T) {
 		cause := errors.New("classifier unavailable")
-		job := emotionprocessing.NewJob(
-			deterministicClassifier{err: cause},
-			fixedClock{},
-			&memoryEmotionLogStore{},
-		)
+		var calls []string
+		job := recordingJob(&calls, classification, cause, nil)
 
-		_, err := job.Process(
-			context.Background(),
-			emotionprocessing.EmotionRequest{UserID: "123"},
-		)
+		got, err := job.Process(context.Background(), request)
 
-		assertErrorCategory(
+		assertFailure(
 			t,
+			got,
 			err,
 			emotionprocessing.ErrorCategoryClassification,
+			cause,
 		)
-		if !errors.Is(err, cause) {
-			t.Fatalf("Process() error does not wrap classifier cause")
-		}
+		assertCalls(t, calls, "classifier")
 	})
 
 	t.Run("persistence", func(t *testing.T) {
 		cause := errors.New("storage unavailable")
-		request := emotionprocessing.EmotionRequest{
-			UserID:      "123",
-			ImageBase64: validPNGBase64,
-		}
-		job := emotionprocessing.NewJob(
-			deterministicClassifier{
-				results: map[string]emotionprocessing.Classification{
-					request.ImageBase64: classification,
-				},
-			},
-			fixedClock{},
-			&memoryEmotionLogStore{err: cause},
-		)
+		var calls []string
+		job := recordingJob(&calls, classification, nil, cause)
 
-		_, err := job.Process(context.Background(), request)
+		got, err := job.Process(context.Background(), request)
 
-		assertErrorCategory(
+		assertFailure(
 			t,
+			got,
 			err,
 			emotionprocessing.ErrorCategoryPersistence,
+			cause,
 		)
-		if !errors.Is(err, cause) {
-			t.Fatalf("Process() error does not wrap storage cause")
-		}
+		assertCalls(t, calls, "classifier", "clock", "storage")
 	})
 }
 
-func assertErrorCategory(
+func TestJobProcessHandlesCancellation(t *testing.T) {
+	t.Run("already canceled takes precedence over validation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		var calls []string
+		job := recordingJob(&calls, emotionprocessing.Classification{}, nil, nil)
+
+		got, err := job.Process(ctx, emotionprocessing.EmotionRequest{})
+
+		assertFailure(
+			t,
+			got,
+			err,
+			emotionprocessing.ErrorCategoryCancellation,
+			context.Canceled,
+		)
+		assertCalls(t, calls)
+	})
+
+	t.Run("expired deadline", func(t *testing.T) {
+		ctx, cancel := context.WithDeadline(
+			context.Background(),
+			time.Now().Add(-time.Second),
+		)
+		defer cancel()
+		var calls []string
+		job := recordingJob(&calls, emotionprocessing.Classification{}, nil, nil)
+
+		got, err := job.Process(ctx, validRequest())
+
+		assertFailure(
+			t,
+			got,
+			err,
+			emotionprocessing.ErrorCategoryCancellation,
+			context.DeadlineExceeded,
+		)
+		assertCalls(t, calls)
+	})
+
+	t.Run("during classification", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		var calls []string
+		job := emotionprocessing.NewJob(
+			classifierFunc(func(
+				ctx context.Context,
+				_ string,
+			) (emotionprocessing.Classification, error) {
+				calls = append(calls, "classifier")
+				cancel()
+				return emotionprocessing.Classification{}, fmt.Errorf(
+					"classification interrupted: %w",
+					ctx.Err(),
+				)
+			}),
+			clockFunc(func() time.Time {
+				calls = append(calls, "clock")
+				return time.Time{}
+			}),
+			storeFunc(func(context.Context, emotionprocessing.EmotionLog) error {
+				calls = append(calls, "storage")
+				return nil
+			}),
+		)
+
+		got, err := job.Process(ctx, validRequest())
+
+		assertFailure(
+			t,
+			got,
+			err,
+			emotionprocessing.ErrorCategoryCancellation,
+			context.Canceled,
+		)
+		assertCalls(t, calls, "classifier")
+	})
+
+	t.Run("between classification and clock", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		var calls []string
+		job := emotionprocessing.NewJob(
+			classifierFunc(func(
+				_ context.Context,
+				_ string,
+			) (emotionprocessing.Classification, error) {
+				calls = append(calls, "classifier")
+				cancel()
+				return emotionprocessing.Classification{}, nil
+			}),
+			clockFunc(func() time.Time {
+				calls = append(calls, "clock")
+				return time.Time{}
+			}),
+			storeFunc(func(context.Context, emotionprocessing.EmotionLog) error {
+				calls = append(calls, "storage")
+				return nil
+			}),
+		)
+
+		got, err := job.Process(ctx, validRequest())
+
+		assertFailure(
+			t,
+			got,
+			err,
+			emotionprocessing.ErrorCategoryCancellation,
+			context.Canceled,
+		)
+		assertCalls(t, calls, "classifier")
+	})
+
+	t.Run("between clock and persistence", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		var calls []string
+		job := emotionprocessing.NewJob(
+			classifierFunc(func(
+				_ context.Context,
+				_ string,
+			) (emotionprocessing.Classification, error) {
+				calls = append(calls, "classifier")
+				return emotionprocessing.Classification{}, nil
+			}),
+			clockFunc(func() time.Time {
+				calls = append(calls, "clock")
+				cancel()
+				return time.Time{}
+			}),
+			storeFunc(func(context.Context, emotionprocessing.EmotionLog) error {
+				calls = append(calls, "storage")
+				return nil
+			}),
+		)
+
+		got, err := job.Process(ctx, validRequest())
+
+		assertFailure(
+			t,
+			got,
+			err,
+			emotionprocessing.ErrorCategoryCancellation,
+			context.Canceled,
+		)
+		assertCalls(t, calls, "classifier", "clock")
+	})
+
+	t.Run("during persistence", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		var calls []string
+		job := emotionprocessing.NewJob(
+			classifierFunc(func(
+				_ context.Context,
+				_ string,
+			) (emotionprocessing.Classification, error) {
+				calls = append(calls, "classifier")
+				return emotionprocessing.Classification{}, nil
+			}),
+			clockFunc(func() time.Time {
+				calls = append(calls, "clock")
+				return time.Time{}
+			}),
+			storeFunc(func(ctx context.Context, _ emotionprocessing.EmotionLog) error {
+				calls = append(calls, "storage")
+				cancel()
+				return fmt.Errorf("save interrupted: %w", ctx.Err())
+			}),
+		)
+
+		got, err := job.Process(ctx, validRequest())
+
+		assertFailure(
+			t,
+			got,
+			err,
+			emotionprocessing.ErrorCategoryCancellation,
+			context.Canceled,
+		)
+		assertCalls(t, calls, "classifier", "clock", "storage")
+	})
+}
+
+func TestJobProcessCategorizesWrappedAdapterContextErrors(t *testing.T) {
+	tests := []struct {
+		name          string
+		classifierErr error
+		storageErr    error
+		cause         error
+		expectedCalls []string
+	}{
+		{
+			name:          "classifier wraps cancellation",
+			classifierErr: fmt.Errorf("wrapped: %w", context.Canceled),
+			cause:         context.Canceled,
+			expectedCalls: []string{"classifier"},
+		},
+		{
+			name:          "classifier wraps deadline",
+			classifierErr: fmt.Errorf("wrapped: %w", context.DeadlineExceeded),
+			cause:         context.DeadlineExceeded,
+			expectedCalls: []string{"classifier"},
+		},
+		{
+			name:          "storage wraps cancellation",
+			storageErr:    fmt.Errorf("wrapped: %w", context.Canceled),
+			cause:         context.Canceled,
+			expectedCalls: []string{"classifier", "clock", "storage"},
+		},
+		{
+			name:          "storage wraps deadline",
+			storageErr:    fmt.Errorf("wrapped: %w", context.DeadlineExceeded),
+			cause:         context.DeadlineExceeded,
+			expectedCalls: []string{"classifier", "clock", "storage"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls []string
+			job := recordingJob(
+				&calls,
+				emotionprocessing.Classification{},
+				tt.classifierErr,
+				tt.storageErr,
+			)
+
+			got, err := job.Process(context.Background(), validRequest())
+
+			assertFailure(
+				t,
+				got,
+				err,
+				emotionprocessing.ErrorCategoryCancellation,
+				tt.cause,
+			)
+			assertCalls(t, calls, tt.expectedCalls...)
+		})
+	}
+}
+
+func TestJobProcessReturnsCommittedLogWhenContextIsCanceledAfterSave(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	capturedAt := time.Date(2026, time.July, 30, 12, 0, 0, 0, time.UTC)
+	classification := emotionprocessing.Classification{
+		Emotion:    emotionprocessing.EmotionNeutral,
+		Confidence: 0.88,
+	}
+	var persisted emotionprocessing.EmotionLog
+	job := emotionprocessing.NewJob(
+		classifierFunc(func(
+			_ context.Context,
+			_ string,
+		) (emotionprocessing.Classification, error) {
+			return classification, nil
+		}),
+		clockFunc(func() time.Time { return capturedAt }),
+		storeFunc(func(_ context.Context, log emotionprocessing.EmotionLog) error {
+			persisted = log
+			cancel()
+			return nil
+		}),
+	)
+
+	got, err := job.Process(ctx, validRequest())
+	if err != nil {
+		t.Fatalf("Process() error = %v", err)
+	}
+	if got != persisted {
+		t.Fatalf("Process() = %#v, persisted %#v", got, persisted)
+	}
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatalf("context error = %v, want context.Canceled", ctx.Err())
+	}
+}
+
+func recordingJob(
+	calls *[]string,
+	classification emotionprocessing.Classification,
+	classifierErr error,
+	storageErr error,
+) *emotionprocessing.Job {
+	return emotionprocessing.NewJob(
+		classifierFunc(func(
+			_ context.Context,
+			_ string,
+		) (emotionprocessing.Classification, error) {
+			*calls = append(*calls, "classifier")
+			return classification, classifierErr
+		}),
+		clockFunc(func() time.Time {
+			*calls = append(*calls, "clock")
+			return time.Time{}
+		}),
+		storeFunc(func(context.Context, emotionprocessing.EmotionLog) error {
+			*calls = append(*calls, "storage")
+			return storageErr
+		}),
+	)
+}
+
+func validRequest() emotionprocessing.EmotionRequest {
+	return emotionprocessing.EmotionRequest{
+		UserID:      "123",
+		ImageBase64: validPNGBase64,
+	}
+}
+
+func validJPEGBase64(t *testing.T) string {
+	t.Helper()
+
+	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	img.Set(0, 0, color.White)
+	var encoded bytes.Buffer
+	if err := jpeg.Encode(&encoded, img, nil); err != nil {
+		t.Fatalf("encode test JPEG: %v", err)
+	}
+
+	return base64.StdEncoding.EncodeToString(encoded.Bytes())
+}
+
+func assertFailure(
 	t *testing.T,
+	got emotionprocessing.EmotionLog,
 	err error,
-	expected emotionprocessing.ErrorCategory,
+	wantCategory emotionprocessing.ErrorCategory,
+	wantCause error,
 ) {
 	t.Helper()
+
+	if got != (emotionprocessing.EmotionLog{}) {
+		t.Fatalf("Process() = %#v, want zero EmotionLog", got)
+	}
 
 	var jobErr *emotionprocessing.JobError
 	if !errors.As(err, &jobErr) {
 		t.Fatalf("Process() error = %v, want *JobError", err)
 	}
+	if jobErr.Category != wantCategory {
+		t.Fatalf("error category = %q, want %q", jobErr.Category, wantCategory)
+	}
+	if wantCause != nil && !errors.Is(err, wantCause) {
+		t.Fatalf("Process() error = %v, want cause %v", err, wantCause)
+	}
+}
 
-	if jobErr.Category != expected {
-		t.Fatalf("error category = %q, want %q", jobErr.Category, expected)
+func assertCalls(t *testing.T, got []string, want ...string) {
+	t.Helper()
+
+	if len(got) != len(want) {
+		t.Fatalf("adapter calls = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("adapter calls = %v, want %v", got, want)
+		}
 	}
 }
