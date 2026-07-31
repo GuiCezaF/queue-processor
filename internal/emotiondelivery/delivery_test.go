@@ -329,6 +329,12 @@ func TestRunCancellationDuringJobLeavesCurrentAndLaterMessagesUnsettled(t *testi
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Run() error = %v, want context.Canceled", err)
 	}
+	if shutdownErr := delivery.Shutdown(ctx); !errors.Is(
+		shutdownErr,
+		context.Canceled,
+	) {
+		t.Fatalf("Shutdown() error = %v, want context.Canceled", shutdownErr)
+	}
 	if calls != 1 {
 		t.Fatalf("job calls = %d, want 1", calls)
 	}
