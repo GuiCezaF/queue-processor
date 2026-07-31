@@ -10,16 +10,21 @@ On startup, the application:
 
 1. Loads configuration from environment variables.
 2. Connects to PostgreSQL and creates the required tables if they do not already exist.
-3. Connects to RabbitMQ.
-4. Loads the ONNX emotion classification model.
+3. Loads the ONNX emotion classification model.
+4. Connects to RabbitMQ.
 5. Starts consuming messages from the `emotion_requests` queue.
 
-For each message, the worker:
+For each message, the processing job:
 
 1. Decodes the input image from Base64.
 2. Runs emotion inference.
 3. Selects the most confident emotion.
 4. Persists the result in PostgreSQL.
+
+RabbitMQ acknowledges a valid message only after persistence succeeds. Completed
+validation, classification, and persistence failures are negatively acknowledged
+with `requeue=false`. If shutdown cancels an in-flight job after the drain deadline,
+the message is left unsettled so RabbitMQ can redeliver it.
 
 ## Features
 
@@ -146,17 +151,45 @@ Example response:
 ## Project Structure
 
 - `cmd/queue-processor` - application entrypoint
+- `internal/appruntime` - private composition root and application lifecycle
 - `internal/config` - environment-based configuration loading
 - `internal/httpserver` - HTTP server and routes
-- `internal/rabbitmq` - RabbitMQ client and queue consumption
-- `internal/emotion` - ONNX Runtime model loading and inference
-- `internal/storage/postgres` - PostgreSQL connection, migrations, and persistence
-- `internal/worker` - queue message processing pipeline
+- `internal/emotiondelivery` - RabbitMQ consumption, acknowledgement, and drain lifecycle
+- `internal/emotionprocessing` - domain types, validation, and processing job
+- `internal/emotionclassification` - ONNX classification adapter and emotion selection
+- `internal/emotionstorage` - PostgreSQL migrations and persistence adapter
 - `assets/models` - model placement instructions and runtime model files
+
+The application composition flows from `appruntime` to `emotiondelivery`, then to
+`emotionprocessing`, whose only adapter seams are classification and storage. Tests
+replace those private factories with deterministic classifiers, clocks, stores, and
+in-memory HTTP runners while production construction remains private.
+
+## Shutdown
+
+The runtime owns one 10-second shutdown window. It stops HTTP and RabbitMQ intake,
+drains the current delivery job, closes classification, and finally closes storage.
+The HTTP server uses the deadline supplied by the runtime and force-closes only after
+that context expires.
+
+## Contract and smoke tests
+
+RabbitMQ, PostgreSQL, classification, configuration, and `GET /ping` have focused
+contract tests. The application smoke test is opt-in and requires both external test
+services:
+
+```bash
+RABBITMQ_TEST_URL=amqp://guest:guest@localhost:5672/ \
+POSTGRES_TEST_URL='postgres://postgres:postgres@localhost:5433/emotion_db?sslmode=disable' \
+go test ./internal/appruntime -run TestRuntimeSmoke
+```
+
+If neither variable is set the smoke test is skipped; setting only one is an error.
+The test creates an isolated PostgreSQL schema and purges the contractual
+`emotion_requests` queue before and after execution.
 
 ## Notes
 
 - The worker uses the `emotion_requests` queue by default.
 - If a message fails validation, inference, or persistence, it is negatively acknowledged by RabbitMQ and not requeued.
 - The ONNX Runtime shared library can be provided explicitly with `ONNXRUNTIME_SHARED_LIBRARY_PATH` or discovered automatically from common locations.
-
