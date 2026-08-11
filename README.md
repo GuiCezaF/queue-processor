@@ -71,14 +71,14 @@ The worker consumes JSON messages from the `emotion_requests` queue with the fol
 ```json
 {
   "image": "base64-encoded-image",
-  "user_id": "123"
+  "user_id": "4bec8c3a-61f8-402f-96db-5caf7c1e5dd8"
 }
 ```
 
 Notes:
 
 - The `image` field may be a raw Base64 string or a data URL.
-- The `user_id` field is parsed as an integer before persistence.
+- The `user_id` field is parsed as a UUID before persistence.
 
 ## Database Schema
 

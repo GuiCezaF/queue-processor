@@ -98,7 +98,7 @@ func TestNewPostgresPropagatesContextAndTunesPool(t *testing.T) {
 	}
 
 	log := emotionprocessing.EmotionLog{
-		UserID:     42,
+		UserID:     "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
 		Emotion:    emotionprocessing.EmotionHappy,
 		Confidence: 0.75,
 		CapturedAt: time.Date(2026, time.July, 31, 12, 0, 0, 0, time.UTC),

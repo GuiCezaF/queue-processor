@@ -49,7 +49,7 @@ func TestONNXClassifierContractThroughJob(t *testing.T) {
 	got, err := job.Process(
 		context.Background(),
 		emotionprocessing.EmotionRequest{
-			UserID:      "99",
+			UserID:      "99999999-9999-4999-8999-999999999999",
 			ImageBase64: encodePNG(t, color.Black),
 		},
 	)

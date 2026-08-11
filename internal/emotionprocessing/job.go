@@ -9,9 +9,10 @@ import (
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
-	"strconv"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 type Classifier interface {
@@ -112,20 +113,17 @@ func (j *Job) Process(
 	return log, nil
 }
 
-func validateRequest(request EmotionRequest) (int64, error) {
-	userID, err := strconv.ParseInt(request.UserID, 10, 64)
+func validateRequest(request EmotionRequest) (string, error) {
+	userID, err := uuid.Parse(strings.TrimSpace(request.UserID))
 	if err != nil {
-		return 0, fmt.Errorf("parse user ID %q: %w", request.UserID, err)
-	}
-	if userID < 0 {
-		return 0, fmt.Errorf("user ID %q is outside the accepted range", request.UserID)
+		return "", fmt.Errorf("parse user ID %q: %w", request.UserID, err)
 	}
 
 	if err := validateImage(request.ImageBase64); err != nil {
-		return 0, fmt.Errorf("validate image: %w", err)
+		return "", fmt.Errorf("validate image: %w", err)
 	}
 
-	return userID, nil
+	return userID.String(), nil
 }
 
 func validateImage(payload string) error {

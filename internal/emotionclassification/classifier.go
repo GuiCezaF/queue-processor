@@ -20,8 +20,10 @@ import (
 )
 
 const (
-	imageWidth  = 48
-	imageHeight = 48
+	imageWidth      = 48
+	imageHeight     = 48
+	modelInputName  = "images"
+	modelOutputName = "probabilities"
 )
 
 var (
@@ -55,7 +57,7 @@ type Classifier struct {
 var _ emotionprocessing.Classifier = (*Classifier)(nil)
 
 type inference interface {
-	Run(context.Context, []float32) ([]float32, error)
+	Run(context.Context, []uint8) ([]float32, error)
 	Close() error
 }
 
@@ -66,7 +68,7 @@ type runtimeAPI interface {
 }
 
 type inferenceSession interface {
-	Run(context.Context, []float32) ([]float32, error)
+	Run(context.Context, []uint8) ([]float32, error)
 	Close() error
 }
 
@@ -164,7 +166,7 @@ func openInference(config Config, runtime runtimeAPI) (inference, error) {
 
 func (i *managedInference) Run(
 	ctx context.Context,
-	input []float32,
+	input []uint8,
 ) ([]float32, error) {
 	return i.session.Run(ctx, input)
 }
@@ -210,7 +212,7 @@ func (c *Classifier) Classify(
 	}
 	input := preprocess(img)
 
-	logits, err := c.inference.Run(ctx, input)
+	probabilities, err := c.inference.Run(ctx, input)
 	if err != nil {
 		return emotionprocessing.Classification{}, fmt.Errorf(
 			"run emotion inference: %w",
@@ -224,7 +226,7 @@ func (c *Classifier) Classify(
 		)
 	}
 
-	return classificationFromLogits(logits)
+	return classificationFromProbabilities(probabilities)
 }
 
 // Close prevents new classifications, waits for active calls, then destroys
@@ -272,7 +274,7 @@ func decodeImage(payload string) (image.Image, error) {
 	return img, nil
 }
 
-func preprocess(img image.Image) []float32 {
+func preprocess(img image.Image) []uint8 {
 	resized := image.NewRGBA(image.Rect(0, 0, imageWidth, imageHeight))
 	draw.ApproxBiLinear.Scale(
 		resized,
@@ -283,28 +285,45 @@ func preprocess(img image.Image) []float32 {
 		nil,
 	)
 
-	input := make([]float32, imageWidth*imageHeight)
+	input := make([]uint8, imageWidth*imageHeight)
 	for y := range imageHeight {
 		for x := range imageWidth {
 			gray := color.GrayModel.Convert(resized.At(x, y)).(color.Gray)
-			value := float32(gray.Y) / 255
-			input[y*imageWidth+x] = (value - 0.5) / 0.5
+			input[y*imageWidth+x] = gray.Y
 		}
 	}
 	return input
 }
 
-func classificationFromLogits(
-	logits []float32,
+func classificationFromProbabilities(
+	probabilities []float32,
 ) (emotionprocessing.Classification, error) {
-	if len(logits) != 4 {
+	if len(probabilities) != 4 {
 		return emotionprocessing.Classification{}, fmt.Errorf(
-			"invalid model output: got %d logits, want 4",
-			len(logits),
+			"invalid model output: got %d probabilities, want 4",
+			len(probabilities),
 		)
 	}
 
-	probabilities := softmax(logits)
+	var sum float32
+	for index, probability := range probabilities {
+		if math.IsNaN(float64(probability)) ||
+			math.IsInf(float64(probability), 0) || probability < 0 {
+			return emotionprocessing.Classification{}, fmt.Errorf(
+				"invalid model probability at index %d: %v",
+				index,
+				probability,
+			)
+		}
+		sum += probability
+	}
+	if math.Abs(float64(sum-1)) > 1e-5 {
+		return emotionprocessing.Classification{}, fmt.Errorf(
+			"invalid model probabilities: sum = %v, want 1",
+			sum,
+		)
+	}
+
 	labels := [...]emotionprocessing.Emotion{
 		emotionprocessing.EmotionAngry,
 		emotionprocessing.EmotionHappy,
@@ -322,25 +341,4 @@ func classificationFromLogits(
 		Emotion:    labels[best],
 		Confidence: probabilities[best],
 	}, nil
-}
-
-func softmax(logits []float32) []float32 {
-	maximum := logits[0]
-	for _, logit := range logits[1:] {
-		if logit > maximum {
-			maximum = logit
-		}
-	}
-
-	probabilities := make([]float32, len(logits))
-	var sum float32
-	for index, logit := range logits {
-		probability := float32(math.Exp(float64(logit - maximum)))
-		probabilities[index] = probability
-		sum += probability
-	}
-	for index := range probabilities {
-		probabilities[index] /= sum
-	}
-	return probabilities
 }

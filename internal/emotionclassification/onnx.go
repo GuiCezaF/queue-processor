@@ -18,8 +18,8 @@ func (onnxRuntime) Initialize(libraryPath string) error {
 func (onnxRuntime) NewSession(modelPath string) (inferenceSession, error) {
 	session, err := ort.NewDynamicAdvancedSession(
 		modelPath,
-		[]string{"input"},
-		[]string{"logits"},
+		[]string{modelInputName},
+		[]string{modelOutputName},
 		nil,
 	)
 	if err != nil {
@@ -38,7 +38,7 @@ type onnxSession struct {
 
 func (s *onnxSession) Run(
 	ctx context.Context,
-	input []float32,
+	input []uint8,
 ) ([]float32, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("context ended before ONNX run: %w", err)
@@ -51,7 +51,7 @@ func (s *onnxSession) Run(
 	defer runOptions.Destroy()
 
 	inputTensor, err := ort.NewTensor(
-		ort.NewShape(1, 1, imageHeight, imageWidth),
+		ort.NewShape(1, imageHeight, imageWidth, 1),
 		input,
 	)
 	if err != nil {
@@ -59,10 +59,10 @@ func (s *onnxSession) Run(
 	}
 	defer inputTensor.Destroy()
 
-	logits := make([]float32, 4)
+	probabilities := make([]float32, 4)
 	outputTensor, err := ort.NewTensor(
 		ort.NewShape(1, 4),
-		logits,
+		probabilities,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create ONNX output tensor: %w", err)
@@ -98,7 +98,7 @@ func (s *onnxSession) Run(
 		return nil, fmt.Errorf("run ONNX session: %w", runErr)
 	}
 
-	return logits, nil
+	return probabilities, nil
 }
 
 func (s *onnxSession) Close() error {

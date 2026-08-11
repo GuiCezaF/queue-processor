@@ -26,7 +26,7 @@ type deterministicInference struct {
 	logits     []float32
 	runErr     error
 	closeErr   error
-	inputs     [][]float32
+	inputs     [][]uint8
 	closeCalls int
 	started    chan struct{}
 	release    chan struct{}
@@ -34,9 +34,9 @@ type deterministicInference struct {
 
 func (i *deterministicInference) Run(
 	ctx context.Context,
-	input []float32,
+	input []uint8,
 ) ([]float32, error) {
-	copied := append([]float32(nil), input...)
+	copied := append([]uint8(nil), input...)
 	i.mu.Lock()
 	i.inputs = append(i.inputs, copied)
 	started := i.started
@@ -74,10 +74,10 @@ func (i *deterministicInference) inputCount() int {
 	return len(i.inputs)
 }
 
-func (i *deterministicInference) firstInput() []float32 {
+func (i *deterministicInference) firstInput() []uint8 {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	return append([]float32(nil), i.inputs[0]...)
+	return append([]uint8(nil), i.inputs[0]...)
 }
 
 type fixedClock struct {
@@ -107,40 +107,40 @@ func TestClassifierThroughJobProducesDomainClassifications(t *testing.T) {
 		encodeJPEG(t, color.RGBA{R: 40, G: 100, B: 180, A: 255})
 
 	tests := []struct {
-		name        string
-		payload     string
-		logits      []float32
-		wantEmotion emotionprocessing.Emotion
+		name          string
+		payload       string
+		probabilities []float32
+		wantEmotion   emotionprocessing.Emotion
 	}{
 		{
-			name:        "angry from raw Base64",
-			payload:     rawPNG,
-			logits:      []float32{4, 1, 0, -1},
-			wantEmotion: emotionprocessing.EmotionAngry,
+			name:          "angry from raw Base64",
+			payload:       rawPNG,
+			probabilities: []float32{0.7, 0.2, 0.07, 0.03},
+			wantEmotion:   emotionprocessing.EmotionAngry,
 		},
 		{
-			name:        "happy from data URL",
-			payload:     jpegDataURL,
-			logits:      []float32{0, 3, 1, -2},
-			wantEmotion: emotionprocessing.EmotionHappy,
+			name:          "happy from data URL",
+			payload:       jpegDataURL,
+			probabilities: []float32{0.05, 0.75, 0.15, 0.05},
+			wantEmotion:   emotionprocessing.EmotionHappy,
 		},
 		{
-			name:        "neutral",
-			payload:     rawPNG,
-			logits:      []float32{-1, 0, 2, 1},
-			wantEmotion: emotionprocessing.EmotionNeutral,
+			name:          "neutral",
+			payload:       rawPNG,
+			probabilities: []float32{0.1, 0.15, 0.6, 0.15},
+			wantEmotion:   emotionprocessing.EmotionNeutral,
 		},
 		{
-			name:        "sad",
-			payload:     jpegDataURL,
-			logits:      []float32{1, -1, 0, 5},
-			wantEmotion: emotionprocessing.EmotionSad,
+			name:          "sad",
+			payload:       jpegDataURL,
+			probabilities: []float32{0.05, 0.1, 0.1, 0.75},
+			wantEmotion:   emotionprocessing.EmotionSad,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			adapter := &deterministicInference{logits: tt.logits}
+			adapter := &deterministicInference{logits: tt.probabilities}
 			classifier := mustClassifier(t, adapter)
 			store := &recordingStore{}
 			job := emotionprocessing.NewJob(
@@ -152,7 +152,7 @@ func TestClassifierThroughJobProducesDomainClassifications(t *testing.T) {
 			got, err := job.Process(
 				context.Background(),
 				emotionprocessing.EmotionRequest{
-					UserID:      "42",
+					UserID:      "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
 					ImageBase64: tt.payload,
 				},
 			)
@@ -160,7 +160,7 @@ func TestClassifierThroughJobProducesDomainClassifications(t *testing.T) {
 				t.Fatalf("Process() error = %v", err)
 			}
 
-			wantConfidence := softmax(tt.logits)[indexOfEmotion(tt.wantEmotion)]
+			wantConfidence := tt.probabilities[indexOfEmotion(tt.wantEmotion)]
 			if got.Emotion != tt.wantEmotion {
 				t.Fatalf("emotion = %q, want %q", got.Emotion, tt.wantEmotion)
 			}
@@ -177,19 +177,19 @@ func TestClassifierThroughJobProducesDomainClassifications(t *testing.T) {
 
 func TestClassifierTieKeepsFirstLabelInModelOrder(t *testing.T) {
 	tests := []struct {
-		name   string
-		logits []float32
-		want   emotionprocessing.Emotion
+		name          string
+		probabilities []float32
+		want          emotionprocessing.Emotion
 	}{
 		{
-			name:   "all labels tie",
-			logits: []float32{2, 2, 2, 2},
-			want:   emotionprocessing.EmotionAngry,
+			name:          "all labels tie",
+			probabilities: []float32{0.25, 0.25, 0.25, 0.25},
+			want:          emotionprocessing.EmotionAngry,
 		},
 		{
-			name:   "happy precedes neutral and sad",
-			logits: []float32{0, 4, 4, 4},
-			want:   emotionprocessing.EmotionHappy,
+			name:          "happy precedes neutral and sad",
+			probabilities: []float32{0.1, 0.3, 0.3, 0.3},
+			want:          emotionprocessing.EmotionHappy,
 		},
 	}
 
@@ -197,7 +197,7 @@ func TestClassifierTieKeepsFirstLabelInModelOrder(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			classifier := mustClassifier(
 				t,
-				&deterministicInference{logits: tt.logits},
+				&deterministicInference{logits: tt.probabilities},
 			)
 
 			got, err := classifier.Classify(
@@ -227,7 +227,7 @@ func TestInvalidPayloadDoesNotReachInferenceOrPersistence(t *testing.T) {
 	_, err := job.Process(
 		context.Background(),
 		emotionprocessing.EmotionRequest{
-			UserID:      "7",
+			UserID:      "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
 			ImageBase64: "not Base64",
 		},
 	)
@@ -247,7 +247,7 @@ func TestInvalidPayloadDoesNotReachInferenceOrPersistence(t *testing.T) {
 	}
 }
 
-func TestClassifierPrepares48x48GrayscaleNormalizedInput(t *testing.T) {
+func TestClassifierPrepares48x48GrayscaleUint8NHWCInput(t *testing.T) {
 	sourceColor := color.RGBA{R: 200, G: 80, B: 20, A: 255}
 	adapter := &deterministicInference{logits: []float32{1, 0, 0, 0}}
 	classifier := mustClassifier(t, adapter)
@@ -265,19 +265,19 @@ func TestClassifierPrepares48x48GrayscaleNormalizedInput(t *testing.T) {
 		t.Fatalf("input length = %d, want tensor size 2304", len(input))
 	}
 	gray := color.GrayModel.Convert(sourceColor).(color.Gray)
-	want := (float32(gray.Y)/255 - 0.5) / 0.5
+	want := gray.Y
 	for index, got := range input {
-		if math.Abs(float64(got-want)) > 1e-6 {
+		if got != want {
 			t.Fatalf("input[%d] = %v, want %v", index, got, want)
 		}
 	}
 }
 
-func TestClassifierSoftmaxIsStableForLargeLogits(t *testing.T) {
+func TestClassifierUsesModelProbabilitiesWithoutApplyingSoftmax(t *testing.T) {
 	classifier := mustClassifier(
 		t,
 		&deterministicInference{
-			logits: []float32{10_000, 10_001, 9_999, 9_998},
+			logits: []float32{0.1, 0.7, 0.15, 0.05},
 		},
 	)
 
@@ -520,7 +520,7 @@ func TestClassificationCancellationIsWrappedForJob(t *testing.T) {
 		_, err := job.Process(
 			ctx,
 			emotionprocessing.EmotionRequest{
-				UserID:      "8",
+				UserID:      "ffffffff-ffff-4fff-8fff-ffffffffffff",
 				ImageBase64: payload,
 			},
 		)
@@ -573,7 +573,7 @@ type fakeSession struct {
 
 func (s *fakeSession) Run(
 	context.Context,
-	[]float32,
+	[]uint8,
 ) ([]float32, error) {
 	return []float32{1, 0, 0, 0}, s.runtime.sessionErr
 }

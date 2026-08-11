@@ -9,12 +9,13 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
-	"math"
 	"testing"
 	"time"
 
 	"github.com/GuiCezaF/queue-processor/internal/emotionprocessing"
 )
+
+const validUserID = "4bec8c3a-61f8-402f-96db-5caf7c1e5dd8"
 
 const validPNGBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 
@@ -65,19 +66,19 @@ func TestJobProcessPersistsValidEmotionRequest(t *testing.T) {
 		name   string
 		userID string
 		image  string
-		wantID int64
+		wantID string
 	}{
 		{
-			name:   "zero with raw PNG Base64",
-			userID: "0",
+			name:   "canonical UUID with raw PNG Base64",
+			userID: validUserID,
 			image:  validPNGBase64,
-			wantID: 0,
+			wantID: validUserID,
 		},
 		{
-			name:   "MaxInt64 with JPEG data URL",
-			userID: fmt.Sprint(int64(math.MaxInt64)),
+			name:   "uppercase UUID with JPEG data URL",
+			userID: "4BEC8C3A-61F8-402F-96DB-5CAF7C1E5DD8",
 			image:  "data:image/jpeg;base64," + validJPEGBase64(t),
-			wantID: math.MaxInt64,
+			wantID: validUserID,
 		},
 	}
 
@@ -152,51 +153,51 @@ func TestJobProcessRejectsInvalidRequestWithoutCallingAdapters(t *testing.T) {
 			},
 		},
 		{
-			name: "non-numeric user ID",
+			name: "non-UUID user ID",
 			request: emotionprocessing.EmotionRequest{
-				UserID:      "not-a-number",
+				UserID:      "not-a-uuid",
 				ImageBase64: validPNGBase64,
 			},
 		},
 		{
-			name: "negative user ID",
+			name: "numeric user ID",
 			request: emotionprocessing.EmotionRequest{
-				UserID:      "-1",
+				UserID:      "123",
 				ImageBase64: validPNGBase64,
 			},
 		},
 		{
-			name: "user ID greater than MaxInt64",
+			name: "malformed UUID user ID",
 			request: emotionprocessing.EmotionRequest{
-				UserID:      "9223372036854775808",
+				UserID:      "4bec8c3a-61f8-402f-96db-5caf7c1e5dd",
 				ImageBase64: validPNGBase64,
 			},
 		},
 		{
 			name: "malformed Base64",
 			request: emotionprocessing.EmotionRequest{
-				UserID:      "1",
+				UserID:      validUserID,
 				ImageBase64: "%%%",
 			},
 		},
 		{
 			name: "Base64 bytes are not an image",
 			request: emotionprocessing.EmotionRequest{
-				UserID:      "1",
+				UserID:      validUserID,
 				ImageBase64: base64.StdEncoding.EncodeToString([]byte("not an image")),
 			},
 		},
 		{
 			name: "unsupported GIF image",
 			request: emotionprocessing.EmotionRequest{
-				UserID:      "1",
+				UserID:      validUserID,
 				ImageBase64: "R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=",
 			},
 		},
 		{
 			name: "data URL without Base64 marker",
 			request: emotionprocessing.EmotionRequest{
-				UserID:      "1",
+				UserID:      validUserID,
 				ImageBase64: "data:image/png," + validPNGBase64,
 			},
 		},
@@ -557,7 +558,7 @@ func recordingJob(
 
 func validRequest() emotionprocessing.EmotionRequest {
 	return emotionprocessing.EmotionRequest{
-		UserID:      "123",
+		UserID:      validUserID,
 		ImageBase64: validPNGBase64,
 	}
 }

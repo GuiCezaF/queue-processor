@@ -136,15 +136,15 @@ func assertMigratedLegacyTable(
 	if err != nil {
 		t.Fatalf("query migrated user_id type: %v", err)
 	}
-	if dataType != "bigint" {
-		t.Fatalf("emotion_logs.user_id type = %q, want bigint", dataType)
+	if dataType != "uuid" {
+		t.Fatalf("emotion_logs.user_id type = %q, want uuid", dataType)
 	}
 
 	var legacyRows int
 	err = admin.QueryRow(
 		ctx,
 		fmt.Sprintf(
-			"SELECT count(*) FROM %s.emotion_logs WHERE user_id = 7",
+			"SELECT count(*) FROM %s.emotion_logs WHERE user_id IS NULL",
 			schema,
 		),
 	).Scan(&legacyRows)
@@ -198,7 +198,7 @@ func assertJobPersistsCompleteLog(
 	got, err := job.Process(
 		ctx,
 		emotionprocessing.EmotionRequest{
-			UserID:      "9223372036854775807",
+			UserID:      "ffffffff-ffff-4fff-8fff-ffffffffffff",
 			ImageBase64: contractPNGBase64,
 		},
 	)
@@ -273,7 +273,7 @@ func assertRealStorageFailureBecomesPersistenceError(
 	got, err := job.Process(
 		ctx,
 		emotionprocessing.EmotionRequest{
-			UserID:      "99",
+			UserID:      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
 			ImageBase64: contractPNGBase64,
 		},
 	)
@@ -309,7 +309,7 @@ func assertCanceledPersistenceWritesNothing(
 	cancel()
 	before := emotionLogCount(t, context.Background(), admin, schema)
 	err := store.Save(ctx, emotionprocessing.EmotionLog{
-		UserID:     100,
+		UserID:     "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
 		Emotion:    emotionprocessing.EmotionHappy,
 		Confidence: 0.7,
 		CapturedAt: time.Date(2026, time.July, 31, 17, 0, 0, 0, time.UTC),

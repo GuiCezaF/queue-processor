@@ -99,16 +99,16 @@ func TestRuntimeSmoke(t *testing.T) {
 		)
 		var releaseOnce sync.Once
 		t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
-		publishSmokeRequest(t, publisher, "101", smokePNG)
+		publishSmokeRequest(t, publisher, "11111111-1111-4111-8111-111111111111", smokePNG)
 		waitSmokeSignal(t, persisted, "real PostgreSQL Save")
 
 		want := emotionprocessing.EmotionLog{
-			UserID:     101,
+			UserID:     "11111111-1111-4111-8111-111111111111",
 			Emotion:    emotionprocessing.EmotionHappy,
 			Confidence: 0.875,
 			CapturedAt: fixedTime,
 		}
-		if got := readSmokeLog(t, ctx, admin, schema, 101); got != want {
+		if got := readSmokeLog(t, ctx, admin, schema, "11111111-1111-4111-8111-111111111111"); got != want {
 			t.Fatalf("persisted log before job return = %#v, want %#v", got, want)
 		}
 		select {
@@ -152,13 +152,13 @@ func TestRuntimeSmoke(t *testing.T) {
 			fixedTime,
 			&smokeClassifier{calls: &classifications},
 		)
-		publishSmokeRequest(t, publisher, "not-an-integer", smokePNG)
-		publishSmokeRequest(t, publisher, "202", smokePNG)
+		publishSmokeRequest(t, publisher, "not-a-uuid", smokePNG)
+		publishSmokeRequest(t, publisher, "22222222-2222-4222-8222-222222222222", smokePNG)
 
 		select {
 		case log := <-saved:
-			if log.UserID != 202 {
-				t.Fatalf("saved sentinel user ID = %d, want 202", log.UserID)
+			if log.UserID != "22222222-2222-4222-8222-222222222222" {
+				t.Fatalf("saved sentinel user ID = %q, want 22222222-2222-4222-8222-222222222222", log.UserID)
 			}
 		case <-time.After(10 * time.Second):
 			t.Fatal("timed out waiting for sentinel persistence")
@@ -172,7 +172,7 @@ func TestRuntimeSmoke(t *testing.T) {
 		if got := classifications.Load(); got != 1 {
 			t.Fatalf("classification calls = %d, want only the sentinel", got)
 		}
-		if got := readSmokeLog(t, ctx, admin, schema, 202); got.CapturedAt != fixedTime {
+		if got := readSmokeLog(t, ctx, admin, schema, "22222222-2222-4222-8222-222222222222"); got.CapturedAt != fixedTime {
 			t.Fatalf("sentinel captured_at = %v, want %v", got.CapturedAt, fixedTime)
 		}
 		assertSmokeQueueEmpty(t, publisher)
@@ -352,7 +352,7 @@ func readSmokeLog(
 	ctx context.Context,
 	admin *pgxpool.Pool,
 	schema string,
-	userID int64,
+	userID string,
 ) emotionprocessing.EmotionLog {
 	t.Helper()
 	var log emotionprocessing.EmotionLog

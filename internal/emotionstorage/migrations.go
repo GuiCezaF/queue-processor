@@ -20,15 +20,22 @@ var migrationStatements = []string{
 	`
 	CREATE TABLE IF NOT EXISTS emotion_logs (
 		id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-		user_id BIGINT,
+		user_id UUID,
 		emotion VARCHAR(50),
 		confidence FLOAT,
 		captured_at TIMESTAMP
 	)
 	`,
+	// Converte colunas legadas numéricas/texto para UUID; valores inválidos viram NULL.
 	`
 	ALTER TABLE emotion_logs
-	ALTER COLUMN user_id TYPE BIGINT USING user_id::BIGINT
+	ALTER COLUMN user_id TYPE UUID USING (
+		CASE
+			WHEN user_id::text ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+			THEN user_id::text::uuid
+			ELSE NULL
+		END
+	)
 	`,
 }
 

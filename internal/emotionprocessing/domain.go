@@ -22,7 +22,7 @@ type Classification struct {
 }
 
 type EmotionLog struct {
-	UserID     int64
+	UserID     string
 	Emotion    Emotion
 	Confidence float32
 	CapturedAt time.Time
