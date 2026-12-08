@@ -1,0 +1,7 @@
+- Trocar o base64 por imagens em bytes mesmo
+- TTL relativamente curto.
+- Limite de tamanho das mensagens.
+- Prefetch para controlar a quantidade de imagens em processamento.
+- ACK somente após persistência do resultado.
+- Dead Letter Exchange para mensagens que falharem repetidamente.
+- Filas não persistentes, se a perda de imagens pendentes em uma reinicialização for aceitável para o TCC. (descobrir se é aceitavel)
